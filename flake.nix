@@ -68,7 +68,7 @@
               default = with pkgs; mkShell { inherit (self'.checks.pre-commit-checks) shellHook; };
             };
           };
-        flake = {  # <-- plain attrset now, no need for a function
+        flake = {
           bundlers = builtins.listToAttrs (map (system: {
             name = system;
             value.tarball = withSystem system ({ pkgs, ... }: drv:
