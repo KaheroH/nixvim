@@ -62,7 +62,11 @@
 
             formatter = pkgs.nixfmt-rfc-style;
             packages = {
-              default = nvim;
+              default = nvim.overrideAttrs (old: {
+                pname = "nixvim";
+                version = "0";
+                meta = (old.meta or { });
+              });
             };
             devShells = {
               default = with pkgs; mkShell { inherit (self'.checks.pre-commit-checks) shellHook; };
@@ -70,6 +74,7 @@
           };
         flake = {
           bundlers = builtins.listToAttrs (map (system: {
+            pname = "nixvim";
             name = system;
             value.tarball = withSystem system ({ pkgs, ... }: drv:
               pkgs.runCommand "${drv.name}-tarball" {} ''
