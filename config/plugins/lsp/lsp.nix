@@ -23,6 +23,15 @@
           enable = true;
           installRustc = true;
           installCargo = true;
+          settings = {
+            inlayHints = {
+              chainingHints.enable = false;
+              closingBraceHints.enable = false;
+              genericParameterHints.const.enable = false;
+              parameterHints.enable = false;
+              typeHints.enable = false;
+            };
+          };
         };
         roslyn_ls.enable = true;
         powershell_es = {
