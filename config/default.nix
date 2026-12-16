@@ -4,6 +4,7 @@
     ./auto_cmds.nix
     ./file_types.nix
     ./keymaps.nix
+    ./navigation.nix
     ./settings.nix
 
     # Themes
