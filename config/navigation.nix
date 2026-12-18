@@ -2,8 +2,11 @@
 # neighbouring WezTerm pane, wrapping at the outer edges like tmux. forgelink and the WezTerm
 # config (helpers.lua) follow the same rule, so the four keys cross all three.
 #
-# smart-splits.nvim does this through WEZTERM_PANE, which doesn't reach WSL, so this asks
-# `wezterm cli` which pane has focus and activates the target by id instead.
+# Neovim talks to WezTerm through the terminal itself, so it works over ssh too: at an edge it
+# sets the user var `wezterm_move` (OSC 1337 SetUserVar) to the direction, and WezTerm's
+# `user-var-changed` handler focuses the pane that way. When Neovim's pane is alone on that line,
+# WezTerm sends Alt with the same key back, and Neovim wraps among its own windows. WezTerm keeps
+# typed Alt-h/n/e/i for itself, so those keys only ever arrive from it.
 let
   directions = {
     h = "Left";
@@ -17,134 +20,72 @@ let
     Up = "above";
     Right = "right";
   };
+  mappings =
+    f:
+    builtins.attrValues (
+      builtins.mapAttrs (key: direction: f key direction descriptions.${direction}) directions
+    );
 in
 {
   extraConfigLua = ''
     local wincmd = { Left = "h", Down = "j", Up = "k", Right = "l" }
     local far_side = { Left = "l", Down = "k", Up = "j", Right = "h" }
+    local requests = 0
 
-    -- Linux WezTerm is `wezterm`; from WSL the Windows one is `wezterm.exe` on the PATH.
-    local function wezterm()
-      if vim.env.TERM_PROGRAM ~= "WezTerm" then
-        return nil
-      end
-      for _, program in ipairs({ "wezterm", "wezterm.exe" }) do
-        if vim.fn.executable(program) == 1 then
-          return program
-        end
-      end
-    end
-
-    local function cli_json(program, args)
-      local out = vim.system(vim.list_extend({ program, "cli" }, args), { text = true }):wait()
-      if out.code ~= 0 then
-        return nil
-      end
-      local ok, decoded = pcall(vim.json.decode, out.stdout)
-      return ok and decoded or nil
-    end
-
-    local function overlap(a0, a1, b0, b1)
-      return math.max(0, math.min(a1, b1) - math.max(a0, b0))
-    end
-
-    -- The WezTerm pane `direction` of `ours`: the nearest past its edge that shares some of its
-    -- height (or width), the most shared winning ties; with none, the pane at the far side.
-    -- The same rule as forgelink's `layout::neighbour` and `layout::wrap`.
-    local function target(panes, ours, direction)
-      local c
-      for _, p in ipairs(panes) do
-        if p.pane_id == ours then
-          c = p
-        end
-      end
-      if not c then
-        return nil
-      end
-      local function rect(p)
-        return p.left_col, p.top_row, p.left_col + p.size.cols, p.top_row + p.size.rows
-      end
-      local cl, ct, cr, cb = rect(c)
-      local function shared(p)
-        local l, t, r, b = rect(p)
-        if direction == "Left" or direction == "Right" then
-          return overlap(ct, cb, t, b)
-        end
-        return overlap(cl, cr, l, r)
-      end
-      local function gap(p)
-        local l, t, r, b = rect(p)
-        if direction == "Left" then return cl - r end
-        if direction == "Right" then return l - cr end
-        if direction == "Up" then return ct - b end
-        return t - cb
-      end
-      local best, best_gap, best_shared
-      for _, p in ipairs(panes) do
-        local g, s = gap(p), shared(p)
-        if p.tab_id == c.tab_id and p.pane_id ~= ours and g >= 0 and s > 0 then
-          if not best or g < best_gap or (g == best_gap and s > best_shared) then
-            best, best_gap, best_shared = p, g, s
-          end
-        end
-      end
-      if best then
-        return best.pane_id
-      end
-      local far, far_edge, far_shared
-      for _, p in ipairs(panes) do
-        local s = shared(p)
-        if p.tab_id == c.tab_id and s > 0 then
-          local l, t, r, b = rect(p)
-          local edge = ({ Up = b, Down = -t, Left = r, Right = -l })[direction]
-          if not far or edge > far_edge or (edge == far_edge and s > far_shared) then
-            far, far_edge, far_shared = p, edge, s
-          end
-        end
-      end
-      if far and far.pane_id ~= ours then
-        return far.pane_id
-      end
-    end
-
-    -- Focus the WezTerm pane past Neovim's edge. False outside WezTerm, or when Neovim's pane
-    -- is alone on that line, so the caller wraps among Neovim's windows instead.
-    local function hand_off(direction)
-      local program = wezterm()
-      if not program then
+    -- WezTerm's (and iTerm2's) SetUserVar, written straight to the terminal. Over ssh,
+    -- TERM_PROGRAM usually doesn't arrive, so only a different terminal rules WezTerm out.
+    local function set_user_var(name, value)
+      local term = vim.env.TERM_PROGRAM
+      if term and term ~= "WezTerm" then
         return false
       end
-      local clients = cli_json(program, { "list-clients", "--format", "json" })
-      local panes = cli_json(program, { "list", "--format", "json" })
-      local ours = clients and clients[1] and clients[1].focused_pane_id
-      if not (ours and panes) then
-        return false
-      end
-      local to = target(panes, ours, direction)
-      if not to then
-        return false
-      end
-      -- Activating takes a few hundred milliseconds through WSL; don't wait for it.
-      vim.system({ program, "cli", "activate-pane", "--pane-id", tostring(to) })
+      local seq = "\27]1337;SetUserVar=" .. name .. "=" .. vim.base64.encode(value) .. "\7"
+      vim.api.nvim_chan_send(vim.v.stderr, seq)
       return true
+    end
+
+    function _G.wrap_window(direction)
+      vim.cmd("999wincmd " .. far_side[direction])
     end
 
     function _G.navigate_window(direction)
       local before = vim.fn.winnr()
       vim.cmd("wincmd " .. wincmd[direction])
-      if vim.fn.winnr() ~= before or hand_off(direction) then
+      if vim.fn.winnr() ~= before then
         return
       end
-      vim.cmd("999wincmd " .. far_side[direction])
+      -- The counter makes every request a change, so asking twice the same way still fires.
+      requests = requests + 1
+      if not set_user_var("wezterm_move", direction .. ":" .. requests) then
+        wrap_window(direction)
+      end
     end
+
+    -- Lets WezTerm pass these keys to Neovim rather than moving panes itself. "false", not
+    -- empty, on exit: WezTerm may ignore an empty value and keep the old one.
+    vim.api.nvim_create_autocmd({ "VimEnter", "VimResume" }, {
+      callback = function() set_user_var("IS_NVIM", "true") end,
+    })
+    vim.api.nvim_create_autocmd({ "VimLeavePre", "VimSuspend" }, {
+      callback = function() set_user_var("IS_NVIM", "false") end,
+    })
   '';
 
-  keymaps = builtins.attrValues (
-    builtins.mapAttrs (key: direction: {
-      mode = "n";
-      key = "<C-${key}>";
-      action.__raw = "function() navigate_window('${direction}') end";
-      options.desc = "Go to the window or WezTerm pane ${descriptions.${direction}}";
-    }) directions
-  );
+  keymaps =
+    mappings (
+      key: direction: description: {
+        mode = "n";
+        key = "<C-${key}>";
+        action.__raw = "function() navigate_window('${direction}') end";
+        options.desc = "Go to the window or WezTerm pane ${description}";
+      }
+    )
+    ++ mappings (
+      key: direction: description: {
+        mode = "n";
+        key = "<M-${key}>";
+        action.__raw = "function() wrap_window('${direction}') end";
+        options.desc = "Wrap to the far window ${description} (sent by WezTerm)";
+      }
+    );
 }
