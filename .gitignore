@@ -1,0 +1,4 @@
+# Build outputs: `nix build` links, and bundles from the tarball bundler.
+result
+result-*
+nixvim-*
